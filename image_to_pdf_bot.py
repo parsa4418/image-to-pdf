@@ -6,7 +6,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import img2pdf
 import tempfile
 
-TOKEN = "8066482420:AAFD39VgPtnRbYHHPw0wPYxdhVfDHwtkZds"  # ← توکن خودت رو بذار
+TOKEN = "8066482420:AAFD39VgPtnRbYHHPw0wPYxdhVfDHwtkZds"
 
 # ================== سرور برای Render ==================
 class HealthCheckHandler(BaseHTTPRequestHandler):
@@ -20,9 +20,9 @@ def start_web_server():
     server = HTTPServer(('0.0.0.0', port), HealthCheckHandler)
     server.serve_forever()
 
-# ================== دیکشنری ذخیره‌ی عکس‌ها ==================
-user_images = {}  # {chat_id: [list_of_image_paths]}
-user_mode = {}    # {chat_id: 'waiting' | 'receiving'}
+# ================== دیکشنری‌ها ==================
+user_images = {}      # {chat_id: [list_of_image_paths]}
+user_status_msg = {}  # {chat_id: message_id}
 
 # ================== محدودیت‌ها ==================
 MAX_IMAGES = 50
@@ -34,7 +34,16 @@ def get_main_keyboard():
     keyboard = [
         [InlineKeyboardButton("📸 ارسال عکس", callback_data="send_photos")],
         [InlineKeyboardButton("📄 تبدیل به PDF", callback_data="convert")],
-        [InlineKeyboardButton("🗑️ پاک کردن عکس‌ها", callback_data="clear")],
+        [InlineKeyboardButton("❌ لغو", callback_data="cancel")],
+        [InlineKeyboardButton("ℹ️ راهنما", callback_data="help")]
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+# ================== منوی بدون دکمه‌ی لغو ==================
+def get_keyboard_without_cancel():
+    keyboard = [
+        [InlineKeyboardButton("📸 ارسال عکس", callback_data="send_photos")],
+        [InlineKeyboardButton("📄 تبدیل به PDF", callback_data="convert")],
         [InlineKeyboardButton("ℹ️ راهنما", callback_data="help")]
     ]
     return InlineKeyboardMarkup(keyboard)
@@ -42,9 +51,9 @@ def get_main_keyboard():
 # ================== دستور /start ==================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.message.chat_id
-    user_mode[chat_id] = 'waiting'
+    user_images[chat_id] = []
     
-    await update.message.reply_text(
+    msg = await update.message.reply_text(
         "📄 **ربات تبدیل عکس به PDF**\n\n"
         "🔹 دکمه‌ی «ارسال عکس» رو بزن.\n"
         "🔹 عکس‌ها رو یکی‌یکی بفرست.\n"
@@ -56,6 +65,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=get_main_keyboard(),
         parse_mode="Markdown"
     )
+    user_status_msg[chat_id] = msg.message_id
+
+# ================== آپدیت پیام وضعیت ==================
+async def update_status_message(chat_id, context, count, total_size):
+    try:
+        text = (
+            f"📸 **حالت دریافت عکس فعال است!**\n\n"
+            f"✅ تعداد عکس‌های دریافت شده: **{count}**\n"
+            f"💾 حجم کل: **{total_size}** مگابایت\n\n"
+            f"📄 بعد از اتمام ارسال، دکمه‌ی «تبدیل به PDF» رو بزن."
+        )
+        
+        await context.bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=user_status_msg[chat_id],
+            text=text,
+            reply_markup=get_main_keyboard(),
+            parse_mode="Markdown"
+        )
+    except Exception as e:
+        print(f"Error updating status: {e}")
 
 # ================== هندلر دکمه‌ها ==================
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -66,14 +96,33 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ===== دکمه‌ی ارسال عکس =====
     if data == "send_photos":
-        user_mode[chat_id] = 'receiving'
+        user_images[chat_id] = []
+        user_status_msg[chat_id] = query.message.message_id
+        
         await query.edit_message_text(
             "📸 **حالت دریافت عکس فعال شد!**\n\n"
             "🔹 حالا عکس‌ها رو یکی‌یکی بفرست.\n"
             "🔹 بعد از ارسال همه، دکمه‌ی «تبدیل به PDF» رو بزن.\n"
-            "🔹 برای لغو، دکمه‌ی «پاک کردن عکس‌ها» رو بزن.",
+            f"📊 تعداد فعلی: ۰ عکس",
             reply_markup=get_main_keyboard(),
             parse_mode="Markdown"
+        )
+        return
+
+    # ===== دکمه‌ی لغو =====
+    if data == "cancel":
+        if chat_id in user_images and user_images[chat_id]:
+            for path in user_images[chat_id]:
+                try:
+                    os.remove(path)
+                except:
+                    pass
+            user_images[chat_id] = []
+        
+        await query.edit_message_text(
+            "❌ عملیات لغو شد.\n\n"
+            "📄 برای شروع دوباره، دکمه‌ی «ارسال عکس» رو بزن.",
+            reply_markup=get_main_keyboard()
         )
         return
 
@@ -103,28 +152,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🔹 بعدش دکمه‌ی «تبدیل به PDF» رو بزن.",
             reply_markup=get_main_keyboard()
         )
-        return
-
-    # ===== دکمه‌ی پاک کردن =====
-    if data == "clear":
-        if chat_id in user_images and user_images[chat_id]:
-            for path in user_images[chat_id]:
-                try:
-                    os.remove(path)
-                except:
-                    pass
-            user_images[chat_id] = []
-            user_mode[chat_id] = 'waiting'
-            await query.edit_message_text(
-                "🗑️ همه‌ی عکس‌ها پاک شدند.\n\n"
-                "📸 دکمه‌ی «ارسال عکس» رو بزن تا دوباره شروع کنی.",
-                reply_markup=get_main_keyboard()
-            )
-        else:
-            await query.edit_message_text(
-                "ℹ️ هیچ عکسی برای پاک کردن وجود ندارد.",
-                reply_markup=get_main_keyboard()
-            )
         return
 
     # ===== دکمه‌ی تبدیل به PDF =====
@@ -174,7 +201,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     pass
             os.remove(pdf_path)
             user_images[chat_id] = []
-            user_mode[chat_id] = 'waiting'
             
             await query.edit_message_text(
                 "✅ تبدیل با موفقیت انجام شد!\n\n"
@@ -191,15 +217,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ================== هندلر عکس‌ها ==================
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.message.chat_id
-    
-    # بررسی اینکه کاربر در حالت دریافت عکس هست یا نه
-    if user_mode.get(chat_id) != 'receiving':
-        await update.message.reply_text(
-            "❌ ابتدا دکمه‌ی «ارسال عکس» رو بزن!\n\n"
-            "📸 بعدش عکس‌ها رو بفرست.",
-            reply_markup=get_main_keyboard()
-        )
-        return
     
     if chat_id not in user_images:
         user_images[chat_id] = []
@@ -235,13 +252,11 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_images[chat_id].append(image_path)
         count = len(user_images[chat_id])
         
-        await update.message.reply_text(
-            f"✅ عکس شماره **{count}** دریافت شد.\n"
-            f"📊 تعداد کل: {count} عکس\n"
-            f"💾 حجم کل: {total_size // (1024*1024)} مگابایت\n\n"
-            "📄 برای تبدیل، دکمه‌ی «تبدیل به PDF» رو بزن.",
-            parse_mode="Markdown",
-            reply_markup=get_main_keyboard()
+        await update_status_message(
+            chat_id=chat_id,
+            context=context,
+            count=count,
+            total_size=total_size // (1024 * 1024)
         )
         
     except Exception as e:
