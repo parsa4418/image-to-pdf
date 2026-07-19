@@ -5,7 +5,6 @@ import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import img2pdf
 import tempfile
-import time
 
 TOKEN = "8066482420:AAFD39VgPtnRbYHHPw0wPYxdhVfDHwtkZds"  # ← توکن خودت رو بذار
 
@@ -23,16 +22,18 @@ def start_web_server():
 
 # ================== دیکشنری ذخیره‌ی عکس‌ها ==================
 user_images = {}  # {chat_id: [list_of_image_paths]}
+user_mode = {}    # {chat_id: 'waiting' | 'receiving'}
 
 # ================== محدودیت‌ها ==================
-MAX_IMAGES = 50          # حداکثر تعداد عکس
-MAX_TOTAL_SIZE = 50 * 1024 * 1024  # ۵۰ مگابایت
-MAX_IMAGE_SIZE = 5 * 1024 * 1024   # ۵ مگابایت برای هر عکس
+MAX_IMAGES = 50
+MAX_TOTAL_SIZE = 50 * 1024 * 1024
+MAX_IMAGE_SIZE = 5 * 1024 * 1024
 
 # ================== منوی اصلی ==================
 def get_main_keyboard():
     keyboard = [
-        [InlineKeyboardButton("📸 شروع تبدیل", callback_data="convert")],
+        [InlineKeyboardButton("📸 ارسال عکس", callback_data="send_photos")],
+        [InlineKeyboardButton("📄 تبدیل به PDF", callback_data="convert")],
         [InlineKeyboardButton("🗑️ پاک کردن عکس‌ها", callback_data="clear")],
         [InlineKeyboardButton("ℹ️ راهنما", callback_data="help")]
     ]
@@ -40,38 +41,179 @@ def get_main_keyboard():
 
 # ================== دستور /start ==================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.message.chat_id
+    user_mode[chat_id] = 'waiting'
+    
     await update.message.reply_text(
         "📄 **ربات تبدیل عکس به PDF**\n\n"
-        "🔹 هر تعداد عکس (حداکثر ۵۰ عدد) بفرست.\n"
-        "🔹 بعد از فرستادن همه، دکمه‌ی «شروع تبدیل» رو بزن.\n"
-        "🔹 حجم هر عکس: حداکثر ۵ مگابایت\n"
-        "🔹 حجم کل عکس‌ها: حداکثر ۵۰ مگابایت\n"
-        "🔹 فرمت‌های پشتیبانی: JPG, PNG, JPEG, WEBP",
+        "🔹 دکمه‌ی «ارسال عکس» رو بزن.\n"
+        "🔹 عکس‌ها رو یکی‌یکی بفرست.\n"
+        "🔹 بعد از ارسال همه، دکمه‌ی «تبدیل به PDF» رو بزن.\n\n"
+        f"⚠️ محدودیت‌ها:\n"
+        f"• حداکثر {MAX_IMAGES} عکس\n"
+        f"• حداکثر ۵ مگابایت برای هر عکس\n"
+        f"• حداکثر ۵۰ مگابایت برای کل عکس‌ها",
         reply_markup=get_main_keyboard(),
         parse_mode="Markdown"
     )
+
+# ================== هندلر دکمه‌ها ==================
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    chat_id = query.message.chat_id
+
+    # ===== دکمه‌ی ارسال عکس =====
+    if data == "send_photos":
+        user_mode[chat_id] = 'receiving'
+        await query.edit_message_text(
+            "📸 **حالت دریافت عکس فعال شد!**\n\n"
+            "🔹 حالا عکس‌ها رو یکی‌یکی بفرست.\n"
+            "🔹 بعد از ارسال همه، دکمه‌ی «تبدیل به PDF» رو بزن.\n"
+            "🔹 برای لغو، دکمه‌ی «پاک کردن عکس‌ها» رو بزن.",
+            reply_markup=get_main_keyboard(),
+            parse_mode="Markdown"
+        )
+        return
+
+    # ===== دکمه‌ی راهنما =====
+    if data == "help":
+        await query.edit_message_text(
+            "📖 **راهنما:**\n\n"
+            "1️⃣ دکمه‌ی «ارسال عکس» رو بزن.\n"
+            "2️⃣ عکس‌ها رو یکی‌یکی بفرست.\n"
+            "3️⃣ بعد از ارسال همه، دکمه‌ی «تبدیل به PDF» رو بزن.\n"
+            "4️⃣ فایل PDF رو دریافت کن.\n\n"
+            f"⚠️ محدودیت‌ها:\n"
+            f"• حداکثر {MAX_IMAGES} عکس\n"
+            f"• حداکثر ۵ مگابایت برای هر عکس\n"
+            f"• حداکثر ۵۰ مگابایت برای کل عکس‌ها",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 برگشت", callback_data="back")]
+            ])
+        )
+        return
+
+    # ===== دکمه‌ی برگشت =====
+    if data == "back":
+        await query.edit_message_text(
+            "📄 **ربات تبدیل عکس به PDF**\n\n"
+            "🔹 دکمه‌ی «ارسال عکس» رو بزن تا عکس‌ها رو بفرستی.\n"
+            "🔹 بعدش دکمه‌ی «تبدیل به PDF» رو بزن.",
+            reply_markup=get_main_keyboard()
+        )
+        return
+
+    # ===== دکمه‌ی پاک کردن =====
+    if data == "clear":
+        if chat_id in user_images and user_images[chat_id]:
+            for path in user_images[chat_id]:
+                try:
+                    os.remove(path)
+                except:
+                    pass
+            user_images[chat_id] = []
+            user_mode[chat_id] = 'waiting'
+            await query.edit_message_text(
+                "🗑️ همه‌ی عکس‌ها پاک شدند.\n\n"
+                "📸 دکمه‌ی «ارسال عکس» رو بزن تا دوباره شروع کنی.",
+                reply_markup=get_main_keyboard()
+            )
+        else:
+            await query.edit_message_text(
+                "ℹ️ هیچ عکسی برای پاک کردن وجود ندارد.",
+                reply_markup=get_main_keyboard()
+            )
+        return
+
+    # ===== دکمه‌ی تبدیل به PDF =====
+    if data == "convert":
+        if chat_id not in user_images or not user_images[chat_id]:
+            await query.edit_message_text(
+                "❌ هیچ عکسی دریافت نشده!\n\n"
+                "📸 اول دکمه‌ی «ارسال عکس» رو بزن و عکس‌ها رو بفرست.",
+                reply_markup=get_main_keyboard()
+            )
+            return
+
+        count = len(user_images[chat_id])
+        await query.edit_message_text(
+            f"🔄 در حال تبدیل **{count}** عکس به PDF...\n"
+            "⏳ لطفاً صبر کن (ممکنه ۱-۲ دقیقه طول بکشه)."
+        )
+
+        try:
+            image_paths = user_images[chat_id]
+            
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp_pdf:
+                pdf_path = tmp_pdf.name
+                with open(pdf_path, "wb") as f:
+                    f.write(img2pdf.convert(
+                        image_paths,
+                        layout_fun=img2pdf.get_layout_fun(
+                            (img2pdf.mm_to_pt(210), img2pdf.mm_to_pt(297))
+                        )
+                    ))
+            
+            pdf_size = os.path.getsize(pdf_path) / (1024 * 1024)
+            
+            with open(pdf_path, "rb") as f:
+                await query.message.reply_document(
+                    f,
+                    caption=f"✅ **PDF ساخته شد!**\n"
+                            f"📊 تعداد عکس‌ها: {count}\n"
+                            f"📦 حجم PDF: {pdf_size:.2f} مگابایت",
+                    filename="output.pdf"
+                )
+            
+            for path in image_paths:
+                try:
+                    os.remove(path)
+                except:
+                    pass
+            os.remove(pdf_path)
+            user_images[chat_id] = []
+            user_mode[chat_id] = 'waiting'
+            
+            await query.edit_message_text(
+                "✅ تبدیل با موفقیت انجام شد!\n\n"
+                "📸 برای تبدیل دوباره، دکمه‌ی «ارسال عکس» رو بزن.",
+                reply_markup=get_main_keyboard()
+            )
+            
+        except Exception as e:
+            await query.edit_message_text(
+                f"❌ خطا در ساخت PDF:\n{e}",
+                reply_markup=get_main_keyboard()
+            )
 
 # ================== هندلر عکس‌ها ==================
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.message.chat_id
     
-    # ایجاد لیست برای کاربر
+    # بررسی اینکه کاربر در حالت دریافت عکس هست یا نه
+    if user_mode.get(chat_id) != 'receiving':
+        await update.message.reply_text(
+            "❌ ابتدا دکمه‌ی «ارسال عکس» رو بزن!\n\n"
+            "📸 بعدش عکس‌ها رو بفرست.",
+            reply_markup=get_main_keyboard()
+        )
+        return
+    
     if chat_id not in user_images:
         user_images[chat_id] = []
     
-    # چک کردن تعداد عکس‌ها
     if len(user_images[chat_id]) >= MAX_IMAGES:
         await update.message.reply_text(f"❌ حداکثر {MAX_IMAGES} عکس مجاز است!")
         return
     
-    photo = update.message.photo[-1]  # بهترین کیفیت
+    photo = update.message.photo[-1]
     
-    # چک کردن حجم هر عکس
     if photo.file_size > MAX_IMAGE_SIZE:
         await update.message.reply_text("❌ حجم هر عکس نباید بیشتر از ۵ مگابایت باشه!")
         return
     
-    # محاسبه حجم کل عکس‌ها
     total_size = 0
     for path in user_images[chat_id]:
         try:
@@ -84,7 +226,6 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     try:
-        # دانلود عکس
         file = await context.bot.get_file(photo.file_id)
         
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
@@ -98,128 +239,23 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"✅ عکس شماره **{count}** دریافت شد.\n"
             f"📊 تعداد کل: {count} عکس\n"
             f"💾 حجم کل: {total_size // (1024*1024)} مگابایت\n\n"
-            "برای تبدیل، دکمه‌ی «شروع تبدیل» رو بزن.",
-            parse_mode="Markdown"
+            "📄 برای تبدیل، دکمه‌ی «تبدیل به PDF» رو بزن.",
+            parse_mode="Markdown",
+            reply_markup=get_main_keyboard()
         )
         
     except Exception as e:
         await update.message.reply_text(f"❌ خطا در دریافت عکس:\n{e}")
 
-# ================== هندلر دکمه‌ها ==================
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    data = query.data
-    chat_id = query.message.chat_id
-
-    if data == "help":
-        await query.edit_message_text(
-            "📖 **راهنما:**\n\n"
-            "1️⃣ عکس‌ها رو یکی‌یکی بفرست.\n"
-            "2️⃣ بعد از ارسال همه، دکمه‌ی «شروع تبدیل» رو بزن.\n"
-            "3️⃣ فایل PDF رو دریافت کن.\n\n"
-            f"⚠️ محدودیت‌ها:\n"
-            f"• حداکثر {MAX_IMAGES} عکس\n"
-            f"• حداکثر ۵ مگابایت برای هر عکس\n"
-            f"• حداکثر ۵۰ مگابایت برای کل عکس‌ها",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 برگشت", callback_data="back")]
-            ])
-        )
-        return
-
-    if data == "back":
-        await query.edit_message_text(
-            "📄 **ربات تبدیل عکس به PDF**\n\n"
-            "🔹 عکس‌های خودت رو بفرست.\n"
-            "🔹 بعد از فرستادن همه، دکمه‌ی «شروع تبدیل» رو بزن.",
-            reply_markup=get_main_keyboard()
-        )
-        return
-
-    if data == "clear":
-        if chat_id in user_images and user_images[chat_id]:
-            for path in user_images[chat_id]:
-                try:
-                    os.remove(path)
-                except:
-                    pass
-            user_images[chat_id] = []
-            await query.edit_message_text("🗑️ همه‌ی عکس‌ها پاک شدند.")
-        else:
-            await query.edit_message_text("ℹ️ هیچ عکسی برای پاک کردن وجود ندارد.")
-        return
-
-    if data == "convert":
-        if chat_id not in user_images or not user_images[chat_id]:
-            await query.edit_message_text("❌ هیچ عکسی دریافت نشده! اول عکس بفرست.")
-            return
-
-        count = len(user_images[chat_id])
-        await query.edit_message_text(
-            f"🔄 در حال تبدیل **{count}** عکس به PDF...\n"
-            "⏳ لطفاً صبر کن (ممکنه ۱-۲ دقیقه طول بکشه)."
-        )
-
-        try:
-            image_paths = user_images[chat_id]
-            
-            # تبدیل با img2pdf (بهینه‌ترین روش)
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp_pdf:
-                pdf_path = tmp_pdf.name
-                
-                # تبدیل با تنظیمات بهینه
-                with open(pdf_path, "wb") as f:
-                    f.write(img2pdf.convert(
-                        image_paths,
-                        layout_fun=img2pdf.get_layout_fun(
-                            (img2pdf.mm_to_pt(210), img2pdf.mm_to_pt(297))
-                        )
-                    ))
-            
-            # محاسبه حجم PDF
-            pdf_size = os.path.getsize(pdf_path) / (1024 * 1024)
-            
-            # ارسال PDF
-            with open(pdf_path, "rb") as f:
-                await query.message.reply_document(
-                    f,
-                    caption=f"✅ **PDF ساخته شد!**\n"
-                            f"📊 تعداد عکس‌ها: {count}\n"
-                            f"📦 حجم PDF: {pdf_size:.2f} مگابایت",
-                    filename="output.pdf"
-                )
-            
-            # پاک کردن فایل‌ها
-            for path in image_paths:
-                try:
-                    os.remove(path)
-                except:
-                    pass
-            os.remove(pdf_path)
-            user_images[chat_id] = []
-            
-            await query.edit_message_text("✅ تبدیل با موفقیت انجام شد!")
-            
-        except img2pdf.ImageOpenError as e:
-            await query.edit_message_text(f"❌ خطا در باز کردن یکی از عکس‌ها:\n{e}")
-        except img2pdf.ImageSizeError as e:
-            await query.edit_message_text(f"❌ خطا در اندازه‌ی عکس‌ها:\n{e}")
-        except Exception as e:
-            await query.edit_message_text(f"❌ خطا در ساخت PDF:\n{e}")
-
 # ================== اجرا ==================
 def main():
-    # اجرای سرور در ترد جداگانه
     threading.Thread(target=start_web_server, daemon=True).start()
 
     app = Application.builder().token(TOKEN).build()
-    
-    # اضافه کردن هندلرها
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
-    
+
     print("✅ ربات تبدیل عکس به PDF (نسخه‌ی نهایی) روشن شد!")
     print(f"📊 محدودیت‌ها: {MAX_IMAGES} عکس، {MAX_TOTAL_SIZE // (1024*1024)} مگابایت")
     app.run_polling()
